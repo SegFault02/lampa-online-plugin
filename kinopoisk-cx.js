@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.7. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.8. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.7';
+    var VERSION = '0.1.8';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -214,14 +214,15 @@
     function Component(object) {
         var network = new L.Reguest(), alive = true, generation = 0;
         var requestTimer = null, loadTimer = null, totalTimer = null, frame = null, last = null;
-        var card = object.cx_card || {}, url = pageUrl(object.cx_id, isSeries(card));
+        var card = object.cx_card || {}, url = object.cx_id ? pageUrl(object.cx_id, isSeries(card)) : '';
         var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
         var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
         var webRequest = null;
-        var buttons = [], firstSourceMenu = object.cx_mode === 'sources';
-        var catalogKey = 'cx_catalog_' + object.cx_id;
-        var selectionKey = 'cx_choice_' + object.cx_id;
+        var buttons = [], showSources = object.cx_mode === 'sources';
+        var catalogKey = 'cx_catalog_' + (object.cx_id || cardKey(card));
+        var selectionKey = 'cx_choice_' + (object.cx_id || cardKey(card));
         var catalog = L.Storage.get(catalogKey, null);
+        if (catalog && Array.isArray(catalog.rows)) catalog.rows = catalog.rows.filter(function (r) { return r && typeof r.name === 'string' && r.name.trim(); });
         if (!catalog || !Array.isArray(catalog.rows) || !catalog.rows.length) {
             catalog = {note: 'Возможные источники · доступность не проверена', rows: [
                 {name: 'Alloha'}, {name: 'Veoveo'}, {name: 'Turbo'}
@@ -241,7 +242,7 @@
             var el = cells[pos[column]][0];
             L.Controller.collectionSet(panel);
             L.Controller.collectionFocus(el, panel);
-            if (el.scrollIntoView) el.scrollIntoView({block:'nearest'});
+            if (el.scrollIntoView) { try { el.scrollIntoView({block:'nearest'}); } catch (ignore) { el.scrollIntoView(false); } }
         }
         function chooseEpisode(row, done, back) {
             var previous = L.Storage.get(selectionKey, {}) || {};
@@ -307,7 +308,8 @@
             }
             seasonList();
         }
-        function pickSource() {
+        function pickSource(focus) {
+            showSources = true;
             stopRequests(); removeFrame();
             var saved = L.Storage.get(selectionKey, {}) || {};
             var names = [], tracks = [];
@@ -351,16 +353,27 @@
                 });
                 left.find('.cx-current').removeClass('cx-current');
                 columns[0][index].addClass('cx-current');
-                pos[1] = Math.max(0, tracks.findIndex(function (r) { return saved.name === r.name && saved.voice === r.voice && saved.quality === r.quality; }));
+                pos[1] = 0;
+                tracks.forEach(function (r, i) { if (saved.name === r.name && saved.voice === r.voice && saved.quality === r.quality) pos[1] = i; });
             }
             names.forEach(function (name, index) {
                 cell(left, 0, name, function () { showTracks(index); panelFocus(1, pos[1]); })
                     .on('hover:focus', function () { showTracks(index); });
             });
-            cell(left, 0, 'Обновить с CX', nestedPlayer);
+            cell(left, 0, 'Обновить с CX', function () {
+                if (!url) return askId(card, 'content', function (id) {
+                    object.cx_id = id;
+                    url = pageUrl(id, isSeries(card));
+                    catalogKey = 'cx_catalog_' + id;
+                    selectionKey = 'cx_choice_' + id;
+                    nestedPlayer();
+                });
+                nestedPlayer();
+            });
+            cell(left, 0, 'Другие режимы · ' + VERSION, function () { menu(card); });
             cell(left, 0, 'Назад', function () { L.Activity.backward(); });
             pos = [Math.max(0, names.indexOf(saved.name)), 0];
-            showTracks(pos[0]); panelFocus(0, pos[0]);
+            showTracks(pos[0]); side = 0; if (focus !== false) panelFocus(0, pos[0]);
         }
 
         function statusText(text) { status.text(text); }
@@ -584,6 +597,7 @@
 
         this.create = function () {
             this.activity.loader(false);
+            if (showSources && !panel) pickSource(false);
             this.activity.toggle();
             if (object.cx_mode === 'native') nativeMode();
             else if (object.cx_mode !== 'sources') website();
@@ -598,8 +612,9 @@
                 down: function () { if (panel) panelFocus(side, pos[side] + 1); else if (frame) frame[0].focus(); },
                 back: function () { L.Activity.backward(); }
             });
+            if (showSources && !panel) pickSource(false);
             restore('content');
-            if (firstSourceMenu) { firstSourceMenu = false; pickSource(); }
+            if (panel) panelFocus(side, pos[side]);
         };
         this.render = function () { return html; };
         this.pause = function () { stopRequests(); removeFrame(); };
@@ -614,8 +629,11 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.7"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
-        launch.on('hover:enter', function () { menu(card); });
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.8"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        launch.on('hover:enter', function () {
+            L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
+                cx_id: knownId(card), cx_mode: 'sources', url: ''});
+        });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
         else container.find('.full-start__buttons').first().append(launch);
@@ -625,7 +643,7 @@
     function init() {
         if (initialized) return;
         initialized = true;
-        var css = '.cx-screen{position:fixed;inset:0;z-index:30;background:#090b10;color:#fff;display:flex;flex-direction:column;padding:1em}' +
+        var css = '.cx-screen{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:#090b10;color:#fff;display:flex;flex-direction:column;padding:1em}' +
             '.cx-toolbar{display:flex;flex-wrap:wrap;gap:.5em;flex-shrink:0}.cx-button{padding:.7em 1em;background:#252936;border-radius:.4em;font-size:.85em}' +
             '.cx-button.focus{background:#fff;color:#111}.cx-status{padding:.75em 0;font-size:.8em;min-height:2.5em;flex-shrink:0}' +
             '.cx-picker{display:flex;height:100%}.cx-list{overflow:auto;padding:.5em 1em;width:36%}.cx-list+ .cx-list{width:64%;border-left:1px solid #495064}.cx-list h2{font-size:1.25em;margin:0 0 .8em}.cx-row{padding:.8em 1em;margin:0 0 .45em;border-radius:.45em;background:#242937}.cx-row.cx-current{box-shadow:inset .22em 0 #81c4ff}.cx-chosen:after{content:" ✓"}.cx-row.focus{background:white;color:#121621}' +
