@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.13. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.14. No proxy or API key required.
  * CX pages can open in the Android browser. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.13';
+    var VERSION = '0.1.14';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -723,19 +723,28 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.13"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.14"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
         });
         var browser = $('<div class="full-start__button selector cx-browser"><span>Открыть CX в браузере</span></div>');
         browser.on('hover:enter', function () {
-            if (!root.AndroidJS || typeof root.AndroidJS.openBrowser !== 'function') {
-                return notify('Эта версия Lampa не поддерживает открытие браузера Android');
-            }
             function open(id) {
-                try { root.AndroidJS.openBrowser(pageUrl(id, isSeries(card))); }
-                catch (error) { notify('Не удалось открыть браузер Android'); }
+                var url = pageUrl(id, isSeries(card));
+                var bridge = root.AndroidJS;
+                if (bridge && typeof bridge.openBrowser === 'function') {
+                    try { bridge.openBrowser(url); return; }
+                    catch (ignore) { /* Try the Android intent URI below. */ }
+                }
+                var version = '';
+                try { if (bridge) version = bridge.appVersion(); } catch (ignore) {}
+                notify('Запрос браузеру через intent · Lampa APK ' + (version || 'неизвестна'));
+                var link = root.document.createElement('a');
+                link.href = url.replace(/^https:/, 'intent:') +
+                    '#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end';
+                root.document.body.appendChild(link);
+                try { link.click(); } finally { link.remove(); }
             }
             var id = knownId(card);
             if (id) return open(id);
