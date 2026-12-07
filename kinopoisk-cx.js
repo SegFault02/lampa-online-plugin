@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.12. No proxy or API key required.
- * Website playback remains inside Lampa. Native playback only accepts direct
+/* Kinopoisk CX for Lampa, experimental 0.1.13. No proxy or API key required.
+ * CX pages can open in the Android browser. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.12';
+    var VERSION = '0.1.13';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -723,14 +723,28 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.12"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.13"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
         });
+        var browser = $('<div class="full-start__button selector cx-browser"><span>Открыть CX в браузере</span></div>');
+        browser.on('hover:enter', function () {
+            if (!root.AndroidJS || typeof root.AndroidJS.openBrowser !== 'function') {
+                return notify('Эта версия Lampa не поддерживает открытие браузера Android');
+            }
+            function open(id) {
+                try { root.AndroidJS.openBrowser(pageUrl(id, isSeries(card))); }
+                catch (error) { notify('Не удалось открыть браузер Android'); }
+            }
+            var id = knownId(card);
+            if (id) return open(id);
+            var current = L.Controller.enabled();
+            askId(card, current && current.name, open);
+        });
         var anchor = container.find('.view--torrent').first();
-        if (anchor.length) anchor.after(launch);
-        else container.find('.full-start__buttons').first().append(launch);
+        if (anchor.length) anchor.after(browser, launch);
+        else container.find('.full-start__buttons').first().append(browser, launch);
     }
 
     var initialized = false;
