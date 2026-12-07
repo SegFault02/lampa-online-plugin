@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.8. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.9. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.8';
+    var VERSION = '0.1.9';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -217,7 +217,9 @@
         var card = object.cx_card || {}, url = object.cx_id ? pageUrl(object.cx_id, isSeries(card)) : '';
         var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
         var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
-        var webRequest = null;
+        var webRequest = null, resumePage = '', resumeChoice = '';
+        var probeOrigin = 'https://segfault02.github.io';
+        var probeUrl = probeOrigin + '/lampa-online-plugin/webview-test.html';
         var buttons = [], showSources = object.cx_mode === 'sources';
         var catalogKey = 'cx_catalog_' + (object.cx_id || cardKey(card));
         var selectionKey = 'cx_choice_' + (object.cx_id || cardKey(card));
@@ -441,11 +443,31 @@
             if (!alive || !httpUrl(target)) return;
             stopRequests(); removeFrame();
             frame = $('<iframe class="cx-frame" title="Плеер Кинопоиск CX" tabindex="0" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen referrerpolicy="origin" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>');
+            frame.data('cx-choice', preferred || '');
+            var test = target === probeUrl, loaded = false;
             frame.on('load', function () {
+                loaded = true;
+                if (test) return;
                 clearTimeout(loadTimer);
-                statusText('OK на «Управлять плеером» — перейти к видео. Назад — вернуться.');
+                statusText('Окно CX открыто. При чёрном экране выберите «Тест WebView».');
             });
-            if (preferred) {
+            if (test) {
+                function onProbe(event) {
+                    if (!frame || event.source !== frame[0].contentWindow || event.origin !== probeOrigin) return;
+                    var reports = {ready:'Тест WebView загружен. Выберите «Управлять плеером» для ручного запуска.',
+                        playing:'WebView воспроизводит MP4 во вложенном окне.',
+                        blocked:'WebView ожидает нажатия. Выберите «Управлять плеером» и нажмите OK на кнопке ролика.',
+                        ended:'Тест WebView пройден: ролик воспроизведён.',
+                        unsupported:'WebView сообщил об ошибке формата или декодирования MP4.',
+                        network:'WebView не смог загрузить MP4.', failed:'WebView прервал воспроизведение.'};
+                    var d = event.data;
+                    if (d && d.kind === 'cx-probe' && Object.prototype.hasOwnProperty.call(reports, d.state)) {
+                        clearTimeout(loadTimer); statusText(reports[d.state]);
+                    }
+                }
+                root.addEventListener('message', onProbe);
+                frame.data('cx-ready', onProbe);
+            } else if (preferred) {
                 var targetOrigin = new URL(target).origin;
                 function onReady(event) {
                     if (!frame || event.source !== frame[0].contentWindow || event.origin !== targetOrigin) return;
@@ -455,11 +477,11 @@
                 root.addEventListener('message', onReady);
                 frame.data('cx-ready', onReady);
             }
-            stage.append(frame);
-            statusText('Открываем плеер сайта…');
             frame.attr('src', target);
+            statusText(test ? 'Проверяем видео внутри WebView…' : 'Открываем плеер сайта…');
+            stage.append(frame);
             loadTimer = setTimeout(function () {
-                if (alive) statusText('Если плеер пустой: «Повторить» или «Страница CX». Доступность зависит от сайта.');
+                if (alive && (test || !loaded)) statusText(test ? 'Тестовая страница WebView не ответила.' : 'Нет события загрузки страницы CX.');
             }, 18000);
         }
         function refreshRequest(target, referer, token, done, fail) {
@@ -589,7 +611,8 @@
         });
         button('Повторить', function () { if (frame) embed(frame.attr('src')); else website(); });
         button('Источники CX', pickSource);
-        button('Тест видео', function () {
+        button('Тест WebView', function () { embed(probeUrl); });
+        button('Тест MX / Lampa', function () {
             stopRequests(); removeFrame();
             statusText('Тестовый ролик проверяет воспроизведение MP4 через Lampa.');
             L.Player.play({url: 'https://media.w3.org/2010/05/bunny/trailer.mp4', title: 'Тест видео · Big Buck Bunny'});
@@ -612,13 +635,18 @@
                 down: function () { if (panel) panelFocus(side, pos[side] + 1); else if (frame) frame[0].focus(); },
                 back: function () { L.Activity.backward(); }
             });
-            if (showSources && !panel) pickSource(false);
+            if (resumePage) {
+                var target = resumePage, choice = resumeChoice;
+                resumePage = ''; resumeChoice = ''; embed(target, choice);
+            } else if (showSources && !panel) pickSource(false);
             restore('content');
             if (panel) panelFocus(side, pos[side]);
         };
         this.render = function () { return html; };
-        this.pause = function () { stopRequests(); removeFrame(); };
-        this.stop = function () { stopRequests(); removeFrame(); };
+        this.pause = this.stop = function () {
+            if (frame) { resumePage = frame.attr('src'); resumeChoice = frame.data('cx-choice'); }
+            stopRequests(); removeFrame();
+        };
         this.destroy = function () { alive = false; stopRequests(); removeFrame(); html.remove(); };
     }
 
@@ -629,7 +657,7 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.8"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.9"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});

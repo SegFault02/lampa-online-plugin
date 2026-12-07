@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Проверка видео WebView</title>
+<style>body{background:#10131a;color:white;font:1.2em sans-serif;text-align:center}video{width:85%;height:66vh}button{display:block;margin:.5em auto;padding:.6em;font:inherit}button:focus{outline:4px solid #66baff}</style>
+<video id="movie" muted playsinline controls preload="auto"></video>
+<button id="start">Запустить тестовый ролик</button>
+<script>
+(function(){
+ var v=document.getElementById('movie'), button=document.getElementById('start');
+ function report(state){parent.postMessage({kind:'cx-probe',state:state},'*');}
+ function play(){try {var p=v.play();if(p&&p.catch)p.catch(function(e){if(e.name==='NotAllowedError')report('blocked');else if(!v.error)report('failed');});}catch(e){report('failed');}}
+ v.onplaying=function(){report('playing');};v.onended=function(){report('ended');};
+ v.onerror=function(){var n=v.error&&v.error.code;report(n===2?'network':n===3||n===4?'unsupported':'failed');};
+ button.onclick=play;button.focus();report('ready');v.muted=true;v.src='webview-flower.mp4';play();
+})();
+</script></html>
