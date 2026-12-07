@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.0. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.1. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.0';
+    var VERSION = '0.1.1';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -167,7 +167,7 @@
         var id = suppliedId || knownId(card);
         if (!id) return askId(card, back, function (value) { menu(card, value, back); });
         L.Select.show({
-            title: 'Кинопоиск CX · ' + id,
+            title: 'Кинопоиск CX ' + VERSION + ' · ' + id,
             items: [
                 { title: 'Плеер сайта внутри Lampa', subtitle: 'Без сервера · управление пультом нужно проверить', action: 'website' },
                 { title: 'Попробовать плеер Lampa', subtitle: 'Экспериментально: только открытый адрес видеопотока', action: 'native' },
@@ -253,7 +253,7 @@
                 if (alive) statusText('Если плеер пустой: «Повторить» или «Страница CX». Доступность зависит от сайта.');
             }, 18000);
         }
-        function website() {
+        function nestedPlayer() {
             stopRequests(); removeFrame();
             var token = generation;
             statusText('Получаем свежую ссылку на плеер…');
@@ -263,9 +263,11 @@
                 var player = parsed.frames.filter(function (value) {
                     return /^https:\/\/(?:[a-z0-9-]+\.)?linkpp\.ink\//i.test(value);
                 })[0];
-                embed(player || url);
-            }, function () { embed(url); });
+                if (player) embed(player);
+                else statusText('Вложенный плеер не найден. Откройте «Страница CX».');
+            }, function () { statusText('Не удалось загрузить адрес вложенного плеера. Откройте «Страница CX».'); });
         }
+        function website() { embed(url); }
         function play(stream) {
             if (!alive || !mediaUrl(stream.url)) return;
             stopRequests(); removeFrame(); restore('content');
@@ -292,7 +294,7 @@
                 finished = true;
                 if (streams.length) return chooseStreams(streams);
                 stopRequests();
-                statusText('Открытый видеопоток не найден. Используйте «Плеер сайта»; зашифрованные и динамические плееры эта версия не разбирает.');
+                statusText('Открытый видеопоток не найден. Откройте «Страница CX» и выберите другой источник в меню сайта.');
                 toolbarFocus(buttons[1]);
             }
             function next() {
@@ -317,7 +319,7 @@
             next();
         }
         button('Назад', function () { L.Activity.backward(); });
-        button('Плеер сайта', website);
+        button('Страница CX', website);
         button('Плеер Lampa', nativeMode);
         button('Управлять плеером', function () {
             if (!frame) return notify('Сначала откройте плеер сайта');
@@ -325,7 +327,12 @@
             frame[0].focus();
         });
         button('Повторить', function () { if (frame) embed(frame.attr('src')); else website(); });
-        button('Страница CX', function () { embed(url); });
+        button('Вложенный плеер', nestedPlayer);
+        button('Тест видео', function () {
+            stopRequests(); removeFrame();
+            statusText('Тестовый ролик проверяет воспроизведение MP4 через Lampa.');
+            L.Player.play({url: 'https://media.w3.org/2010/05/bunny/trailer.mp4', title: 'Тест видео · Big Buck Bunny'});
+        });
 
         this.create = function () {
             this.activity.loader(false);
@@ -356,7 +363,7 @@
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.0"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.1"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () { menu(card); });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
