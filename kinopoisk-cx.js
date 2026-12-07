@@ -1,0 +1,386 @@
+/* Kinopoisk CX for Lampa, experimental 0.1.0. No proxy or API key required.
+ * Website playback remains inside Lampa. Native playback only accepts direct
+ * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
+ */
+(function (root) {
+    'use strict';
+    var VERSION = '0.1.0';
+    var COMPONENT = 'kinopoisk_cx';
+
+    function positiveId(value) {
+        var text = String(value == null ? '' : value).trim();
+        return /^[1-9][0-9]{0,11}$/.test(text) ? text : '';
+    }
+
+    function inputId(value) {
+        var text = String(value || '').trim();
+        if (positiveId(text)) return positiveId(text);
+        var match = /^https?:\/\/(?:www\.)?kinopoisk\.(?:ru|cx)\/(?:film|series)\/([1-9][0-9]{0,11})(?:[/?#]|$)/i.exec(text);
+        return match ? match[1] : '';
+    }
+
+    function cardId(card) {
+        card = card || {};
+        var ids = [card.kinopoisk_id, card.kp_id, card.kinopoiskId,
+            (card.external_ids || {}).kinopoisk_id];
+        if (/^(?:kp|kinopoisk)$/i.test(card.source || '')) ids.push(card.id);
+        for (var i = 0; i < ids.length; i++) if (positiveId(ids[i])) return positiveId(ids[i]);
+        return '';
+    }
+
+    function isSeries(card) {
+        return !!(card.name || card.original_name || card.first_air_date || card.number_of_seasons || card.type === 'tv' || card.media_type === 'tv');
+    }
+
+    function cardKey(card) {
+        return [card.source || 'tmdb', isSeries(card) ? 'tv' : 'movie', card.id || card.original_title || card.original_name || card.title || card.name || 'unknown'].join(':');
+    }
+
+    function pageUrl(id, series) {
+        id = positiveId(id);
+        if (!id) throw new Error('Некорректный ID Кинопоиска');
+        return 'https://www.kinopoisk.cx/' + (series ? 'series/' : 'film/') + id + '/';
+    }
+
+    function httpUrl(value, base) {
+        try {
+            var url = new URL(String(value || '').trim(), base);
+            return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : '';
+        } catch (ignore) { return ''; }
+    }
+
+    function mediaUrl(value, base) {
+        var url = httpUrl(value, base);
+        return url && /\.(?:m3u8|mp4|webm)(?:[?#]|$)/i.test(url) ? url : '';
+    }
+
+    function decode(value) {
+        return String(value || '').replace(/\\\//g, '/').replace(/\\u0026/gi, '&')
+            .replace(/&amp;|&#0*38;|&#x0*26;/gi, '&').replace(/&quot;|&#0*34;/gi, '"')
+            .replace(/&#0*39;|&apos;/gi, "'");
+    }
+
+    function attribute(tag, key) {
+        var match = new RegExp('(?:^|\\s)' + key + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(tag);
+        return match ? decode(match[1] || match[2] || match[3]) : '';
+    }
+
+    // Parse text only: remote HTML/scripts are never inserted into Lampa's DOM.
+    function parsePage(body, base) {
+        var text = String(body || '');
+        var streams = [], frames = [], seen = {};
+        function add(value, title) {
+            var url = mediaUrl(decode(value), base);
+            if (url && !seen[url]) {
+                seen[url] = true;
+                streams.push({ url: url, title: String(title || 'Видео').slice(0, 150), referer: base });
+            }
+        }
+        function walk(node, title, depth) {
+            if (!node || depth > 8) return;
+            if (typeof node === 'string') return add(node, title);
+            if (Array.isArray(node)) {
+                node.slice(0, 200).forEach(function (item) { walk(item, title, depth + 1); });
+                return;
+            }
+            if (typeof node !== 'object') return;
+            var name = node.title || node.label || node.name;
+            var label = [title, typeof name === 'string' ? name : ''].filter(Boolean).join(' / ');
+            ['file', 'url', 'src', 'hls'].forEach(function (key) {
+                if (typeof node[key] === 'string') add(node[key], label);
+            });
+            ['playlist', 'folder', 'sources', 'episodes', 'seasons'].forEach(function (key) {
+                if (node[key]) walk(node[key], label, depth + 1);
+            });
+        }
+        try { walk(JSON.parse(text), '', 0); } catch (ignore) {}
+        var clean = text.replace(/<!--[\s\S]*?-->/g, '');
+        var tags = clean.match(/<(?:video|source)\b[^>]*>/gi) || [];
+        tags.forEach(function (tag) { add(attribute(tag, 'src'), attribute(tag, 'label') || attribute(tag, 'title')); });
+        var config = /["']?(?:file|hls)["']?\s*:\s*(["'])([^"'\r\n]+)\1/gi;
+        var match;
+        while ((match = config.exec(clean))) {
+            // PlayerJS quality lists: [1080p]https://..., [720p]https://...
+            var value = decode(match[2]);
+            var quality = /\[([^\]]+)\]([^,]+)(?:,|$)/g, q;
+            if (/^\[/.test(value)) {
+                while ((q = quality.exec(value))) add(q[2].trim(), q[1]);
+            } else add(value);
+        }
+        (clean.match(/<iframe\b[^>]*>/gi) || []).forEach(function (tag) {
+            var url = httpUrl(attribute(tag, 'src') || attribute(tag, 'data-src'), base);
+            if (url && frames.indexOf(url) < 0) frames.push(url);
+        });
+        return { streams: streams, frames: frames };
+    }
+
+    function responseBody(data, requestedUrl) {
+        if (typeof data === 'string') {
+            try {
+                var parsed = JSON.parse(data);
+                if (parsed && typeof parsed.body === 'string' && (parsed.headers || parsed.currentUrl)) data = parsed;
+            } catch (ignore) {}
+        }
+        if (data && typeof data === 'object' && typeof data.body === 'string') {
+            return { text: data.body, url: httpUrl(data.currentUrl, requestedUrl) || requestedUrl };
+        }
+        return { text: typeof data === 'string' ? data : JSON.stringify(data || {}), url: requestedUrl };
+    }
+
+    var core = { positiveId: positiveId, inputId: inputId, cardId: cardId, cardKey: cardKey,
+        isSeries: isSeries, pageUrl: pageUrl, httpUrl: httpUrl, mediaUrl: mediaUrl,
+        parsePage: parsePage, responseBody: responseBody };
+    if (typeof module !== 'undefined' && module.exports) module.exports = core;
+    if (!root || !root.Lampa || !(root.jQuery || root.$) || root.kinopoiskCxPlugin) return;
+    root.kinopoiskCxPlugin = { version: VERSION };
+    var L = root.Lampa, $ = root.jQuery || root.$;
+
+    function escaped(text) {
+        return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function notify(message) { L.Noty.show(message); }
+    function restore(name) { L.Controller.toggle(name || 'content'); }
+    function titleOf(card) { return card.title || card.name || 'Кинопоиск CX'; }
+    function mappings() {
+        var value = L.Storage.get('kinopoisk_cx_ids', {});
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    }
+    function knownId(card) { return positiveId(mappings()[cardKey(card)]) || cardId(card); }
+
+    function askId(card, back, done) {
+        L.Input.edit({ title: 'ID или ссылка Кинопоиска', value: knownId(card), free: true, nosave: true }, function (value) {
+            var id = inputId(value);
+            restore(back);
+            if (!id) return notify('Нужен числовой ID или ссылка kinopoisk.ru / kinopoisk.cx');
+            var saved = mappings();
+            saved[cardKey(card)] = id;
+            L.Storage.set('kinopoisk_cx_ids', saved);
+            done(id);
+        });
+    }
+
+    function menu(card, suppliedId, previous) {
+        var enabled = L.Controller.enabled();
+        var back = previous || (enabled && enabled.name) || 'content';
+        var id = suppliedId || knownId(card);
+        if (!id) return askId(card, back, function (value) { menu(card, value, back); });
+        L.Select.show({
+            title: 'Кинопоиск CX · ' + id,
+            items: [
+                { title: 'Плеер сайта внутри Lampa', subtitle: 'Без сервера · управление пультом нужно проверить', action: 'website' },
+                { title: 'Попробовать плеер Lampa', subtitle: 'Экспериментально: только открытый адрес видеопотока', action: 'native' },
+                { title: 'Изменить ID Кинопоиска', action: 'id' }
+            ],
+            onBack: function () { restore(back); },
+            onSelect: function (item) {
+                restore(back);
+                if (item.action === 'id') return askId(card, back, function (value) { menu(card, value, back); });
+                L.Activity.push({ component: COMPONENT, title: titleOf(card) + ' · CX',
+                    cx_card: card, cx_id: id, cx_mode: item.action, url: '' });
+            }
+        });
+    }
+
+    function Component(object) {
+        var network = new L.Reguest(), alive = true, generation = 0;
+        var requestTimer = null, loadTimer = null, totalTimer = null, frame = null, last = null;
+        var card = object.cx_card || {}, url = pageUrl(object.cx_id, isSeries(card));
+        var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
+        var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
+        var buttons = [];
+
+        function statusText(text) { status.text(text); }
+        function stopRequests() {
+            generation++;
+            network.clear();
+            clearTimeout(requestTimer);
+            clearTimeout(totalTimer);
+        }
+        function removeFrame() {
+            clearTimeout(loadTimer);
+            if (frame) { frame.off().attr('src', 'about:blank').remove(); frame = null; }
+            stage.empty();
+        }
+        function toolbarFocus(button) {
+            if (!alive) return;
+            if (frame && frame[0].contentWindow) root.focus();
+            L.Controller.collectionSet(toolbar);
+            L.Controller.collectionFocus((button || last || buttons[0])[0], toolbar);
+        }
+        function moveButton(direction) {
+            var index = buttons.indexOf(last);
+            index = Math.max(0, Math.min(buttons.length - 1, (index < 0 ? 0 : index) + direction));
+            last = buttons[index];
+            toolbarFocus(last);
+        }
+        function button(text, action) {
+            var item = $('<div class="cx-button selector"></div>').text(text);
+            item.on('hover:enter', action).on('hover:focus', function () { last = item; });
+            toolbar.append(item); buttons.push(item); return item;
+        }
+        function request(target, referer, token, done, fail) {
+            if (!alive || token !== generation) return;
+            var settled = false;
+            function finish(callback, value) {
+                if (settled || !alive || token !== generation) return;
+                settled = true; clearTimeout(requestTimer); callback(value);
+            }
+            requestTimer = setTimeout(function () { finish(fail, 'Сайт не ответил за 12 секунд'); }, 12500);
+            var headers = {};
+            if (referer) headers.Referer = referer;
+            var params = { dataType: 'text', timeout: 12000, returnHeaders: true, headers: headers };
+            var method = L.Platform.is('android') ? 'native' : 'silent';
+            try {
+                network[method](target, function (data) { finish(done, responseBody(data, target)); }, function () {
+                    finish(fail, 'Не удалось загрузить страницу плеера');
+                }, false, params);
+            } catch (error) { finish(fail, 'В этой сборке Lampa запрос недоступен'); }
+        }
+        function embed(target) {
+            if (!alive || !httpUrl(target)) return;
+            stopRequests(); removeFrame();
+            frame = $('<iframe class="cx-frame" title="Плеер Кинопоиск CX" tabindex="0" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen referrerpolicy="origin" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>');
+            frame.on('load', function () {
+                clearTimeout(loadTimer);
+                statusText('OK на «Управлять плеером» — перейти к видео. Назад — вернуться.');
+            });
+            stage.append(frame);
+            statusText('Открываем плеер сайта…');
+            frame.attr('src', target);
+            loadTimer = setTimeout(function () {
+                if (alive) statusText('Если плеер пустой: «Повторить» или «Страница CX». Доступность зависит от сайта.');
+            }, 18000);
+        }
+        function website() {
+            stopRequests(); removeFrame();
+            var token = generation;
+            statusText('Получаем свежую ссылку на плеер…');
+            request(url, '', token, function (response) {
+                var parsed = parsePage(response.text, response.url);
+                // Prefer the player observed on CX, never a random advertising frame.
+                var player = parsed.frames.filter(function (value) {
+                    return /^https:\/\/(?:[a-z0-9-]+\.)?linkpp\.ink\//i.test(value);
+                })[0];
+                embed(player || url);
+            }, function () { embed(url); });
+        }
+        function play(stream) {
+            if (!alive || !mediaUrl(stream.url)) return;
+            stopRequests(); removeFrame(); restore('content');
+            statusText('Передано плееру Lampa. Назад — к выбору режима.');
+            // Headers are a hint to supported Lampa players, not a proxy.
+            L.Player.play({ url: stream.url, title: titleOf(card) + ' · ' + stream.title, card: card,
+                headers: { Referer: stream.referer } });
+        }
+        function chooseStreams(streams) {
+            stopRequests();
+            L.Select.show({ title: 'Найденные видеопотоки', items: streams.map(function (stream) {
+                    return { title: escaped(stream.title), stream: stream };
+                }),
+                onBack: function () { restore('content'); },
+                onSelect: function (item) { play(item.stream); }
+            });
+        }
+        function nativeMode() {
+            stopRequests(); removeFrame();
+            var token = generation, visited = {}, count = 0, streams = [];
+            var queue = [{ url: url, referer: '', depth: 0 }], finished = false;
+            function complete() {
+                if (finished || !alive || token !== generation) return;
+                finished = true;
+                if (streams.length) return chooseStreams(streams);
+                stopRequests();
+                statusText('Открытый видеопоток не найден. Используйте «Плеер сайта»; зашифрованные и динамические плееры эта версия не разбирает.');
+                toolbarFocus(buttons[1]);
+            }
+            function next() {
+                if (finished || !alive || token !== generation) return;
+                if (!queue.length || count >= 5) return complete();
+                var entry = queue.shift();
+                if (visited[entry.url]) return next();
+                visited[entry.url] = true; count++;
+                statusText('Ищем видеопоток · страница ' + count + ' из 5…');
+                request(entry.url, entry.referer, token, function (response) {
+                    var result = parsePage(response.text, response.url);
+                    result.streams.forEach(function (stream) {
+                        if (!streams.some(function (old) { return old.url === stream.url; })) streams.push(stream);
+                    });
+                    if (entry.depth < 2) result.frames.slice(0, 3).forEach(function (value) {
+                        queue.push({ url: value, referer: response.url, depth: entry.depth + 1 });
+                    });
+                    next();
+                }, next);
+            }
+            totalTimer = setTimeout(complete, 32000);
+            next();
+        }
+        button('Назад', function () { L.Activity.backward(); });
+        button('Плеер сайта', website);
+        button('Плеер Lampa', nativeMode);
+        button('Управлять плеером', function () {
+            if (!frame) return notify('Сначала откройте плеер сайта');
+            statusText('Фокус в плеере сайта. Если пульт не работает, понадобится режим мыши.');
+            frame[0].focus();
+        });
+        button('Повторить', function () { if (frame) embed(frame.attr('src')); else website(); });
+        button('Страница CX', function () { embed(url); });
+
+        this.create = function () {
+            this.activity.loader(false);
+            this.activity.toggle();
+            if (object.cx_mode === 'native') nativeMode(); else website();
+            return this.render();
+        };
+        this.start = function () {
+            L.Controller.add('content', {
+                toggle: function () { toolbarFocus(); },
+                left: function () { moveButton(-1); },
+                right: function () { moveButton(1); },
+                up: function () { toolbarFocus(); },
+                down: function () { if (frame) frame[0].focus(); },
+                back: function () { L.Activity.backward(); }
+            });
+            restore('content');
+        };
+        this.render = function () { return html; };
+        this.pause = function () { stopRequests(); removeFrame(); };
+        this.stop = function () { stopRequests(); removeFrame(); };
+        this.destroy = function () { alive = false; stopRequests(); removeFrame(); html.remove(); };
+    }
+
+    function attach(event) {
+        if (!event || event.type !== 'complite') return;
+        var card = event.data && event.data.movie;
+        var container = event.object && event.object.activity && event.object.activity.render();
+        if (!container && event.body) container = event.body;
+        if (!card || !container || !container.find || container.find('.cx-launch').length) return;
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.0"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        launch.on('hover:enter', function () { menu(card); });
+        var anchor = container.find('.view--torrent').first();
+        if (anchor.length) anchor.after(launch);
+        else container.find('.full-start__buttons').first().append(launch);
+    }
+
+    var initialized = false;
+    function init() {
+        if (initialized) return;
+        initialized = true;
+        var css = '.cx-screen{position:fixed;inset:0;z-index:30;background:#090b10;color:#fff;display:flex;flex-direction:column;padding:1em}' +
+            '.cx-toolbar{display:flex;flex-wrap:wrap;gap:.5em;flex-shrink:0}.cx-button{padding:.7em 1em;background:#252936;border-radius:.4em;font-size:.85em}' +
+            '.cx-button.focus{background:#fff;color:#111}.cx-status{padding:.75em 0;font-size:.8em;min-height:2.5em;flex-shrink:0}' +
+            '.cx-stage{position:relative;flex:1;min-height:0}.cx-frame{width:100%;height:100%;border:0;background:#000}';
+        $('<style></style>').text(css).appendTo('head');
+        L.Component.add(COMPONENT, Component);
+        L.Listener.follow('full', attach);
+        try {
+            var active = L.Activity.active();
+            if (active && active.component === 'full' && active.card) {
+                attach({ type: 'complite', data: { movie: active.card }, object: { activity: active.activity } });
+            }
+        } catch (ignore) {}
+    }
+    if (root.appready) init();
+    else L.Listener.follow('app', function (event) { if (event.type === 'ready') init(); });
+}(typeof window !== 'undefined' ? window : null));
