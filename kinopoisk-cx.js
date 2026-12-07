@@ -1,7 +1,7 @@
-/* Kinopoisk CX for Lampa. Opens title pages in the Android browser. */
+/* Kinopoisk CX for Lampa. Opens title pages in the TV browser. */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.16';
+    var VERSION = '0.1.17';
 
     function positiveId(value) {
         var text = String(value == null ? '' : value).trim();
@@ -100,16 +100,38 @@
         });
     }
 
+    function openWebOSBrowser(url) {
+        var service = root.webOS && root.webOS.service;
+        if (!service || typeof service.request !== 'function') {
+            return notify('Lampa не получила доступ к запуску браузера webOS');
+        }
+        function failed(error) {
+            var detail = error && (error.errorText || error.message || error.errorCode);
+            notify('Не удалось открыть браузер LG' + (detail ? ': ' + detail : ''));
+        }
+        try {
+            service.request('luna://com.webos.applicationManager', {
+                method: 'launch',
+                parameters: { id: 'com.webos.app.browser', params: { target: url } },
+                onFailure: failed
+            });
+        } catch (error) { failed(error); }
+    }
+
     function attach(event) {
         if (!event || event.type !== 'complite') return;
         var card = event.data && event.data.movie;
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.16"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.17"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             function open(id) {
                 var url = pageUrl(id, isSeries(card));
+                if ((L.Platform && L.Platform.is('webos')) ||
+                    (root.webOS && root.webOS.platform && root.webOS.platform.tv)) {
+                    return openWebOSBrowser(url);
+                }
                 var bridge = root.AndroidJS;
                 if (bridge && typeof bridge.openBrowser === 'function') {
                     try { bridge.openBrowser(url); return; }
