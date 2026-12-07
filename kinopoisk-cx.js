@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.6. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.7. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.6';
+    var VERSION = '0.1.7';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -196,7 +196,7 @@
         L.Select.show({
             title: 'Кинопоиск CX ' + VERSION + ' · ' + id,
             items: [
-                { title: 'Источники и переводы', subtitle: 'Выбрать без запуска видео', action: 'sources' },
+                { title: 'Выбрать источник и озвучку', subtitle: 'Для сериалов — сезон и серия', action: 'sources' },
                 { title: 'Плеер сайта внутри Lampa', subtitle: 'Без сервера · управление пультом нужно проверить', action: 'website' },
                 { title: 'Попробовать плеер Lampa', subtitle: 'Экспериментально: только открытый адрес видеопотока', action: 'native' },
                 { title: 'Изменить ID Кинопоиска', action: 'id' }
@@ -243,6 +243,70 @@
             L.Controller.collectionFocus(el, panel);
             if (el.scrollIntoView) el.scrollIntoView({block:'nearest'});
         }
+        function chooseEpisode(row, done, back) {
+            var previous = L.Storage.get(selectionKey, {}) || {};
+            var seasons = {};
+            function addSeason(number, count) {
+                if (number == null || !/^\d{1,4}$/.test(String(number))) return null;
+                var season = seasons[number] || {number: Number(number), count: 0, episodes: {}};
+                seasons[number] = season;
+                if (Number(count) > 0 && Number(count) <= 5000) season.count = Number(count);
+                return season;
+            }
+            function addEpisode(ep, seasonNumber) {
+                if (!ep || !positiveId(ep.episode_number)) return;
+                var season = addSeason(ep.season_number == null ? seasonNumber : ep.season_number);
+                if (season) season.episodes[ep.episode_number] = ep.name || '';
+            }
+            (Array.isArray(card.seasons) ? card.seasons : []).forEach(function (s) {
+                if (!s) return;
+                addSeason(s.season_number, s.episode_count);
+                if (Array.isArray(s.episodes)) s.episodes.forEach(function (ep) { addEpisode(ep, s.season_number); });
+            });
+            var total = Math.min(Number(card.number_of_seasons) || 0, 500);
+            for (var n = 1; n <= total; n++) addSeason(n, total === 1 ? card.number_of_episodes : 0);
+            var episodes = card.cx_episodes || {};
+            [episodes.episodes_original, episodes.episodes].forEach(function (list) {
+                if (Array.isArray(list)) list.forEach(function (ep) { addEpisode(ep, total === 1 ? 1 : null); });
+            });
+            function enterNumber(label, initial, allowZero, next, cancel) {
+                L.Input.edit({title: label, value: String(initial == null ? '' : initial), free: true, nosave: true}, function (v) {
+                    if (!/^\d{1,4}$/.test(String(v)) || (!allowZero && Number(v) === 0)) {
+                        if (v) notify('Введите номер цифрами');
+                        return cancel();
+                    }
+                    next(Number(v));
+                });
+            }
+            function episodeList(season) {
+                var nums = Object.keys(season.episodes).map(Number);
+                for (var n = 1; n <= season.count; n++) if (!(n in season.episodes)) nums.push(n);
+                nums.sort(function (a,b) { return a-b; });
+                var items = nums.map(function (n) {
+                    var name = season.episodes[n];
+                    return {title: 'Серия ' + n + (name ? ' · ' + escaped(name) : ''), number: n,
+                        selected: previous.season === season.number && previous.episode === n};
+                });
+                if (!season.count) items.push({title:'Ввести номер серии', manual:true});
+                L.Select.show({title:'Сезон ' + season.number + ' · Серии', items:items, onBack: seasonList,
+                    onSelect:function (item) {
+                        function finish(n) { done({name: row.name, voice: row.voice, quality: row.quality, season: season.number, episode: n}); }
+                        if (item.manual) enterNumber('Номер серии', previous.season === season.number ? previous.episode : null, false, finish, function () { episodeList(season); });
+                        else finish(item.number);
+                    }});
+            }
+            function seasonList() {
+                var items = Object.keys(seasons).map(Number).sort(function (a,b) { return a-b; }).map(function (n) {
+                    return {title: n ? 'Сезон ' + n : 'Спецвыпуски', number:n, selected:previous.season === n};
+                });
+                if (!total) items.push({title:'Ввести номер сезона', manual:true});
+                L.Select.show({title:'Выберите сезон', items:items, onBack:back, onSelect:function (item) {
+                    if (item.manual) enterNumber('Номер сезона', previous.season, true, function (n) { episodeList(addSeason(n)); }, seasonList);
+                    else episodeList(seasons[item.number]);
+                }});
+            }
+            seasonList();
+        }
         function pickSource() {
             stopRequests(); removeFrame();
             var saved = L.Storage.get(selectionKey, {}) || {};
@@ -272,9 +336,16 @@
                     var label = row.voice || 'Перевод не указан';
                     if (row.quality) label += ' · ' + row.quality;
                     var item = cell(right, 1, label, function () {
-                        saved = row; L.Storage.set(selectionKey, row);
-                        right.find('.cx-chosen').removeClass('cx-chosen'); item.addClass('cx-chosen');
-                        statusText('Выбрано: ' + row.name + ' · ' + label);
+                        function finish(choice) {
+                            saved = choice; L.Storage.set(selectionKey, choice);
+                            restore('content');
+                            right.find('.cx-chosen').removeClass('cx-chosen'); item.addClass('cx-chosen');
+                            var episode = choice.episode ? ' · Сезон ' + choice.season + ' · Серия ' + choice.episode : '';
+                            statusText('Выбрано: ' + row.name + ' · ' + label + episode);
+                        }
+                        if (isSeries(card) || card.cx_episodes || (card.seasons && card.seasons.length))
+                            chooseEpisode(row, finish, function () { restore('content'); });
+                        else finish(row);
                     });
                     if (saved.name === row.name && saved.voice === row.voice && saved.quality === row.quality) item.addClass('cx-chosen');
                 });
@@ -541,8 +612,9 @@
         var card = event.data && event.data.movie;
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
+        if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.6"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.7"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () { menu(card); });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
