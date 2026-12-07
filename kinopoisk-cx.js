@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.10. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.11. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.10';
+    var VERSION = '0.1.11';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -225,8 +225,23 @@
         var network = new L.Reguest(), alive = true, generation = 0;
         var requestTimer = null, loadTimer = null, totalTimer = null, frame = null, last = null;
         var card = object.cx_card || {}, url = object.cx_id ? pageUrl(object.cx_id, isSeries(card)) : '';
-        var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
+        var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div><pre class="cx-debug" aria-label="Журнал CX"></pre></div>');
         var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
+        var debugBox = html.find('.cx-debug'), logLines = [];
+        function trace(step, value) {
+            var now = new Date();
+            var time = [now.getHours(),now.getMinutes(),now.getSeconds()].map(function(n){return ('0'+n).slice(-2);}).join(':');
+            logLines.push(time + '  ' + step + (value == null ? '' : '  ' + String(value).replace(/[\r\n]+/g,' ').slice(0,8192)));
+            if (logLines.length > 60) logLines.shift();
+            debugBox.text(logLines.join('\n'));
+            debugBox[0].scrollTop = debugBox[0].scrollHeight;
+        }
+        function history() {
+            var items = logLines.slice().reverse().map(function(line){return {title:escaped(line)};});
+            L.Select.show({title:'Журнал CX · последние события', items:items,
+                onBack:function(){restore('content');}, onSelect:function(){restore('content');}});
+        }
+        trace('CX ' + VERSION, titleOf(card));
         var webRequest = null, resumePage = '', resumeChoice = '';
         var probeOrigin = 'https://segfault02.github.io';
         var probeUrl = probeOrigin + '/lampa-online-plugin/webview-test.html';
@@ -338,7 +353,7 @@
                 var item = $('<div class="selector cx-row"></div>').text(label).appendTo(parent);
                 columns[column].push(item);
                 item.on('hover:focus', function () { side = column; pos[column] = index; });
-                item.on('hover:enter', action);
+                item.on('hover:enter', function () { trace('Выбор', typeof label === 'string' ? label : text); action(); });
                 return item;
             }
             function showTracks(index) {
@@ -372,6 +387,7 @@
                 cell(left, 0, name, function () { showTracks(index); panelFocus(1, pos[1]); })
                     .on('hover:focus', function () { showTracks(index); });
             });
+            cell(left, 0, 'Журнал', history);
             cell(left, 0, 'Обновить с CX', function () {
                 if (!url) return askId(card, 'content', function (id) {
                     object.cx_id = id;
@@ -388,7 +404,7 @@
             showTracks(pos[0]); side = 0; if (focus !== false) panelFocus(0, pos[0]);
         }
 
-        function statusText(text) { status.text(text); }
+        function statusText(text) { status.text(text); trace(text); }
         function stopRequests() {
             generation++;
             if (webRequest) { webRequest.abort(); webRequest = null; }
@@ -416,7 +432,7 @@
         }
         function button(text, action) {
             var item = $('<div class="cx-button selector"></div>').text(text);
-            item.on('hover:enter', action).on('hover:focus', function () { last = item; });
+            item.on('hover:enter', function () { trace('Выбор', typeof label === 'string' ? label : text); action(); }).on('hover:focus', function () { last = item; });
             toolbar.append(item); buttons.push(item); return item;
         }
         function request(target, referer, token, done, fail) {
@@ -432,10 +448,12 @@
             var params = { dataType: 'text', timeout: 12000, returnHeaders: true, headers: headers };
             var method = L.Platform.is('android') ? 'native' : 'silent';
             function attempt(retry) {
+                trace(method + (retry ? ' HTTP/1.1 GET' : ' GET'), target);
                 var options = $.extend({}, params, { disableH2: retry });
                 function failed(error) {
                     if (settled || !alive || token !== generation) return;
                     var code = Number(error && error.status) || 0;
+                    trace('Ошибка ' + method, code || 'без HTTP-статуса');
                     if (!retry && method === 'native' && !code) {
                         clearTimeout(requestTimer);
                         requestTimer = setTimeout(function () { finish(fail, 'Истекло время ожидания CX'); }, 12500);
@@ -444,7 +462,7 @@
                     finish(fail, code > 0 ? 'Сайт ответил HTTP ' + code : 'Нет HTTP-ответа от сайта');
                 }
                 try {
-                    network[method](target, function (data) { finish(done, responseBody(data, target)); }, failed, false, options);
+                    network[method](target, function (data) { var result = responseBody(data, target); trace('Ответ ' + method, result.url); finish(done, result); }, failed, false, options);
                 } catch (error) { failed(error); }
             }
             attempt(false);
@@ -457,8 +475,10 @@
             var test = target === probeUrl, loaded = false;
             frame.on('load', function () {
                 loaded = true;
+                trace('iframe load', frameReport(frame[0].contentWindow));
                 if (test) return;
                 clearTimeout(loadTimer);
+                loadTimer = setTimeout(function () { if (alive && frame) trace('Проверка через 5 с', frameReport(frame[0].contentWindow)); }, 5000);
                 statusText('При чёрном экране нажмите «Проверить окно CX».');
             });
             if (test) {
@@ -487,6 +507,7 @@
                 root.addEventListener('message', onReady);
                 frame.data('cx-ready', onReady);
             }
+            trace('iframe src', target);
             frame.attr('src', target);
             statusText(test ? 'Проверяем видео внутри WebView…' : 'Открываем плеер сайта…');
             stage.append(frame);
@@ -508,10 +529,13 @@
                     deliver(fail, nativeError + '. Android не сообщил конечный адрес. WebView не предоставил ответ');
                 }
                 try {
+                    trace('WebView GET', target);
                     xhr.open('GET', target, true);
                     xhr.timeout = 10000;
-                    xhr.onerror = xhr.ontimeout = unavailable;
+                    xhr.onerror = function () { trace('WebView: ошибка загрузки', target); unavailable(); };
+                    xhr.ontimeout = function () { trace('WebView: тайм-аут', target); unavailable(); };
                     xhr.onload = function () {
+                        trace('WebView HTTP ' + xhr.status, xhr.responseURL || 'конечный URL неизвестен');
                         if (!xhr.responseURL || !xhr.status) return unavailable();
                         var page = xhr.responseURL;
                         var cardReturned = xhr.status === 403 && target === url &&
@@ -537,9 +561,11 @@
                     return /^https:\/\/(?:[a-z0-9-]+\.)?linkpp\.ink\//i.test(value);
                 })[0];
                 if (player) {
+                    trace('Ссылка linkpp', player);
                     var origin = new URL(response.url).origin;
                     statusText('Читаем список источников с linkpp.ink…');
                     refreshRequest(player, origin + '/', token, function (listing) {
+                        trace('Страница списка', listing.url);
                         var choices = sourceOptions(listing.text, listing.url);
                         if (!choices.length) {
                             statusText('linkpp.ink ответил, но в HTML нет списка источников. Можно открыть страницу CX.');
@@ -627,6 +653,7 @@
             var engine = /(?:Chrome|Chromium)\/(\d+)/.exec(root.navigator.userAgent);
             statusText(report + (engine ? ' Chromium ' + engine[1] + '.' : ''));
         });
+        button('Журнал', history);
         button('Тест WebView', function () { embed(probeUrl); });
         button('Тест MX / Lampa', function () {
             stopRequests(); removeFrame();
@@ -663,7 +690,7 @@
             if (frame) { resumePage = frame.attr('src'); resumeChoice = frame.data('cx-choice'); }
             stopRequests(); removeFrame();
         };
-        this.destroy = function () { alive = false; stopRequests(); removeFrame(); html.remove(); };
+        this.destroy = function () { logLines.length = 0; debugBox.text(''); alive = false; stopRequests(); removeFrame(); html.remove(); };
     }
 
     function attach(event) {
@@ -673,7 +700,7 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.10"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.11"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
@@ -691,6 +718,7 @@
             '.cx-toolbar{display:flex;flex-wrap:wrap;gap:.5em;flex-shrink:0}.cx-button{padding:.7em 1em;background:#252936;border-radius:.4em;font-size:.85em}' +
             '.cx-button.focus{background:#fff;color:#111}.cx-status{padding:.75em 0;font-size:.8em;min-height:2.5em;flex-shrink:0}' +
             '.cx-picker{display:flex;height:100%}.cx-list{overflow:auto;padding:.5em 1em;width:36%}.cx-list+ .cx-list{width:64%;border-left:1px solid #495064}.cx-list h2{font-size:1.25em;margin:0 0 .8em}.cx-row{padding:.8em 1em;margin:0 0 .45em;border-radius:.45em;background:#242937}.cx-row.cx-current{box-shadow:inset .22em 0 #81c4ff}.cx-chosen:after{content:" ✓"}.cx-row.focus{background:white;color:#121621}' +
+            '.cx-debug{box-sizing:border-box;flex:none;height:6em;margin:.35em 0 0;padding:.45em .65em;overflow:auto;background:#111721;border-top:1px solid #526078;color:#e1ebfa;font: .76em/1.25 monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all}' +
             '.cx-stage{position:relative;flex:1;min-height:0}.cx-frame{width:100%;height:100%;border:0;background:#000}';
         $('<style></style>').text(css).appendTo('head');
         L.Component.add(COMPONENT, Component);
