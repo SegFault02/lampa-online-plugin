@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.9. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.10. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.9';
+    var VERSION = '0.1.10';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -141,6 +141,16 @@
         })[0] || '';
     }
 
+    // Cross-origin windows expose child counts. They do not expose URLs or HTTP status.
+    function frameReport(win) {
+        try {
+            var children = win.length, nested = 0;
+            for (var i = 0; i < Math.min(children, 32); i++) nested += win[i].length;
+            return 'CX: вложенных окон ' + children + ', внутри них ' + nested +
+                (children > 32 ? ' (проверены первые 32)' : '') + '.';
+        } catch (ignore) { return 'WebView не предоставил сведения о вложенных окнах.'; }
+    }
+
     function responseBody(data, requestedUrl) {
         if (typeof data === 'string') {
             try {
@@ -156,7 +166,7 @@
 
     var core = { positiveId: positiveId, inputId: inputId, cardId: cardId, cardKey: cardKey,
         isSeries: isSeries, pageUrl: pageUrl, httpUrl: httpUrl, mediaUrl: mediaUrl,
-        parsePage: parsePage, sourceOptions: sourceOptions, matchingFrame: matchingFrame, responseBody: responseBody };
+        parsePage: parsePage, sourceOptions: sourceOptions, matchingFrame: matchingFrame, frameReport: frameReport, responseBody: responseBody };
     if (typeof module !== 'undefined' && module.exports) module.exports = core;
     if (!root || !root.Lampa || !(root.jQuery || root.$) || root.kinopoiskCxPlugin) return;
     root.kinopoiskCxPlugin = { version: VERSION };
@@ -449,7 +459,7 @@
                 loaded = true;
                 if (test) return;
                 clearTimeout(loadTimer);
-                statusText('Окно CX открыто. При чёрном экране выберите «Тест WebView».');
+                statusText('При чёрном экране нажмите «Проверить окно CX».');
             });
             if (test) {
                 function onProbe(event) {
@@ -611,6 +621,12 @@
         });
         button('Повторить', function () { if (frame) embed(frame.attr('src')); else website(); });
         button('Источники CX', pickSource);
+        button('Проверить окно CX', function () {
+            if (!frame || frame.attr('src') === probeUrl) return statusText('Сначала откройте «Страница CX».');
+            var report = frameReport(frame[0].contentWindow);
+            var engine = /(?:Chrome|Chromium)\/(\d+)/.exec(root.navigator.userAgent);
+            statusText(report + (engine ? ' Chromium ' + engine[1] + '.' : ''));
+        });
         button('Тест WebView', function () { embed(probeUrl); });
         button('Тест MX / Lampa', function () {
             stopRequests(); removeFrame();
@@ -657,7 +673,7 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.9"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.10"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
