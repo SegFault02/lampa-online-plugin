@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.1. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.2. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.1';
+    var VERSION = '0.1.2';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -232,11 +232,23 @@
             if (referer) headers.Referer = referer;
             var params = { dataType: 'text', timeout: 12000, returnHeaders: true, headers: headers };
             var method = L.Platform.is('android') ? 'native' : 'silent';
-            try {
-                network[method](target, function (data) { finish(done, responseBody(data, target)); }, function () {
-                    finish(fail, 'Не удалось загрузить страницу плеера');
-                }, false, params);
-            } catch (error) { finish(fail, 'В этой сборке Lampa запрос недоступен'); }
+            function attempt(retry) {
+                var options = $.extend({}, params, { disableH2: retry });
+                function failed(error) {
+                    if (settled || !alive || token !== generation) return;
+                    var code = Number(error && error.status) || 0;
+                    if (!retry && method === 'native' && !code) {
+                        clearTimeout(requestTimer);
+                        requestTimer = setTimeout(function () { finish(fail, 'Истекло время ожидания CX'); }, 12500);
+                        return attempt(true);
+                    }
+                    finish(fail, code > 0 ? 'Сайт ответил HTTP ' + code : 'Нет HTTP-ответа от сайта');
+                }
+                try {
+                    network[method](target, function (data) { finish(done, responseBody(data, target)); }, failed, false, options);
+                } catch (error) { failed(error); }
+            }
+            attempt(false);
         }
         function embed(target) {
             if (!alive || !httpUrl(target)) return;
@@ -265,7 +277,7 @@
                 })[0];
                 if (player) embed(player);
                 else statusText('Вложенный плеер не найден. Откройте «Страница CX».');
-            }, function () { statusText('Не удалось загрузить адрес вложенного плеера. Откройте «Страница CX».'); });
+            }, function (reason) { statusText('Страница CX: ' + reason + '.'); });
         }
         function website() { embed(url); }
         function play(stream) {
@@ -287,14 +299,14 @@
         }
         function nativeMode() {
             stopRequests(); removeFrame();
-            var token = generation, visited = {}, count = 0, streams = [];
+            var token = generation, visited = {}, count = 0, streams = [], issue = '';
             var queue = [{ url: url, referer: '', depth: 0 }], finished = false;
             function complete() {
                 if (finished || !alive || token !== generation) return;
                 finished = true;
                 if (streams.length) return chooseStreams(streams);
                 stopRequests();
-                statusText('Открытый видеопоток не найден. Откройте «Страница CX» и выберите другой источник в меню сайта.');
+                statusText(issue || 'Страницы загружены, но открытая ссылка на видео не найдена.');
                 toolbarFocus(buttons[1]);
             }
             function next() {
@@ -313,9 +325,12 @@
                         queue.push({ url: value, referer: response.url, depth: entry.depth + 1 });
                     });
                     next();
-                }, next);
+                }, function (reason) {
+                    issue = (entry.depth ? 'Вложенный плеер: ' : 'Страница CX: ') + reason + '.';
+                    next();
+                });
             }
-            totalTimer = setTimeout(complete, 32000);
+            totalTimer = setTimeout(function () { issue = 'Поиск остановлен через 32 секунды.'; complete(); }, 32000);
             next();
         }
         button('Назад', function () { L.Activity.backward(); });
@@ -363,7 +378,7 @@
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.1"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.2"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () { menu(card); });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
