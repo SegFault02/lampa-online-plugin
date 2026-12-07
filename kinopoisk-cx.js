@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.11. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.12. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.11';
+    var VERSION = '0.1.12';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -453,7 +453,7 @@
                 function failed(error) {
                     if (settled || !alive || token !== generation) return;
                     var code = Number(error && error.status) || 0;
-                    trace('Ошибка ' + method, code || 'без HTTP-статуса');
+                    trace('Ошибка ' + method, (code ? 'HTTP ' + code : 'без HTTP-статуса') + (error && error.message ? ' · ' + error.message : ''));
                     if (!retry && method === 'native' && !code) {
                         clearTimeout(requestTimer);
                         requestTimer = setTimeout(function () { finish(fail, 'Истекло время ожидания CX'); }, 12500);
@@ -467,6 +467,25 @@
             }
             attempt(false);
         }
+        function probeCxPage() {
+            if (!frame || frame.attr('src') !== url || frame.data('cx-probing')) return;
+            var token = generation, current = frame;
+            current.data('cx-probing', true);
+            trace('Проверка CX', 'Отдельный запрос. WebView не передаёт внутреннюю ошибку чужого окна.');
+            function result(message) {
+                if (!alive || token !== generation || frame !== current) return;
+                current.data('cx-probing', false);
+                statusText('Диагностика CX · ' + message);
+            }
+            refreshRequest(url, '', token, function (page) {
+                var player = matchingFrame(page.text, page.url, object.cx_id);
+                if (!player) return result('Карточка загружена, ссылки на список для этого ID в ответе нет.');
+                refreshRequest(player, new URL(page.url).origin + '/', token, function (listing) {
+                    var count = sourceOptions(listing.text, listing.url).length;
+                    result('linkpp.ink ответил. Источников в HTML: ' + count + '. Внутренняя ошибка плеера недоступна.');
+                }, function (reason) { result('Запрос списка linkpp.ink: ' + reason); });
+            }, function (reason) { result('Запрос карточки: ' + reason + '. Запрос списка не выполнен.'); });
+        }
         function embed(target, preferred) {
             if (!alive || !httpUrl(target)) return;
             stopRequests(); removeFrame();
@@ -478,7 +497,10 @@
                 trace('iframe load', frameReport(frame[0].contentWindow));
                 if (test) return;
                 clearTimeout(loadTimer);
-                loadTimer = setTimeout(function () { if (alive && frame) trace('Проверка через 5 с', frameReport(frame[0].contentWindow)); }, 5000);
+                loadTimer = setTimeout(function () { if (!alive || !frame) return;
+                    var win = frame[0].contentWindow;
+                    trace('Проверка через 5 с', frameReport(win));
+                    try { if (win.length === 1 && win[0].length === 0) probeCxPage(); } catch (ignore) {} }, 5000);
                 statusText('При чёрном экране нажмите «Проверить окно CX».');
             });
             if (test) {
@@ -652,6 +674,7 @@
             var report = frameReport(frame[0].contentWindow);
             var engine = /(?:Chrome|Chromium)\/(\d+)/.exec(root.navigator.userAgent);
             statusText(report + (engine ? ' Chromium ' + engine[1] + '.' : ''));
+            probeCxPage();
         });
         button('Журнал', history);
         button('Тест WebView', function () { embed(probeUrl); });
@@ -700,7 +723,7 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.11"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.12"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
