@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.4. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.5. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.4';
+    var VERSION = '0.1.5';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -131,6 +131,16 @@
         return results;
     }
 
+    function matchingFrame(body, page, id) {
+        var host = new URL(page).hostname;
+        if (!/(^|\.)(kinopoisk\.cx|bigcdn\.vip)$/i.test(host)) return '';
+        return parsePage(body, page).frames.filter(function (value) {
+            var frameUrl = new URL(value);
+            return frameUrl.protocol === 'https:' && frameUrl.hostname === 'linkpp.ink' &&
+                frameUrl.searchParams.get('id') === String(id);
+        })[0] || '';
+    }
+
     function responseBody(data, requestedUrl) {
         if (typeof data === 'string') {
             try {
@@ -146,7 +156,7 @@
 
     var core = { positiveId: positiveId, inputId: inputId, cardId: cardId, cardKey: cardKey,
         isSeries: isSeries, pageUrl: pageUrl, httpUrl: httpUrl, mediaUrl: mediaUrl,
-        parsePage: parsePage, sourceOptions: sourceOptions, responseBody: responseBody };
+        parsePage: parsePage, sourceOptions: sourceOptions, matchingFrame: matchingFrame, responseBody: responseBody };
     if (typeof module !== 'undefined' && module.exports) module.exports = core;
     if (!root || !root.Lampa || !(root.jQuery || root.$) || root.kinopoiskCxPlugin) return;
     root.kinopoiskCxPlugin = { version: VERSION };
@@ -207,6 +217,7 @@
         var card = object.cx_card || {}, url = pageUrl(object.cx_id, isSeries(card));
         var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
         var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
+        var webRequest = null;
         var buttons = [], firstSourceMenu = object.cx_mode === 'sources';
         var catalogKey = 'cx_catalog_' + object.cx_id;
         var selectionKey = 'cx_choice_' + object.cx_id;
@@ -246,6 +257,7 @@
         function statusText(text) { status.text(text); }
         function stopRequests() {
             generation++;
+            if (webRequest) { webRequest.abort(); webRequest = null; }
             network.clear();
             clearTimeout(requestTimer);
             clearTimeout(totalTimer);
@@ -328,11 +340,43 @@
                 if (alive) statusText('Если плеер пустой: «Повторить» или «Страница CX». Доступность зависит от сайта.');
             }, 18000);
         }
+        function refreshRequest(target, referer, token, done, fail) {
+            request(target, referer, token, done, function (nativeError) {
+                if (!alive || token !== generation) return;
+                var xhr = new XMLHttpRequest();
+                webRequest = xhr;
+                function deliver(callback, value) {
+                    if (webRequest !== xhr || !alive || token !== generation) return;
+                    webRequest = null;
+                    callback(value);
+                }
+                function unavailable() {
+                    deliver(fail, nativeError + '. Android не сообщил конечный адрес. WebView не предоставил ответ');
+                }
+                try {
+                    xhr.open('GET', target, true);
+                    xhr.timeout = 10000;
+                    xhr.onerror = xhr.ontimeout = unavailable;
+                    xhr.onload = function () {
+                        if (!xhr.responseURL || !xhr.status) return unavailable();
+                        var page = xhr.responseURL;
+                        var cardReturned = xhr.status === 403 && target === url &&
+                            matchingFrame(xhr.responseText, page, object.cx_id);
+                        if ((xhr.status >= 200 && xhr.status < 300) || cardReturned) {
+                            deliver(done, {url: page, text: xhr.responseText});
+                        } else {
+                            deliver(fail, 'WebView: ' + new URL(page).hostname + ' — HTTP ' + xhr.status);
+                        }
+                    };
+                    xhr.send();
+                } catch (ignore) { unavailable(); }
+            });
+        }
         function nestedPlayer() {
             stopRequests(); removeFrame();
             var token = generation;
             statusText('Получаем свежую ссылку на плеер…');
-            request(url, '', token, function (response) {
+            refreshRequest(url, '', token, function (response) {
                 var parsed = parsePage(response.text, response.url);
                 // Prefer the player observed on CX, never a random advertising frame.
                 var player = parsed.frames.filter(function (value) {
@@ -341,7 +385,7 @@
                 if (player) {
                     var origin = new URL(response.url).origin;
                     statusText('Читаем список источников с linkpp.ink…');
-                    request(player, origin + '/', token, function (listing) {
+                    refreshRequest(player, origin + '/', token, function (listing) {
                         var choices = sourceOptions(listing.text, listing.url);
                         if (!choices.length) {
                             statusText('linkpp.ink ответил, но в HTML нет списка источников. Можно открыть страницу CX.');
@@ -460,7 +504,7 @@
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.4"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.5"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () { menu(card); });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
