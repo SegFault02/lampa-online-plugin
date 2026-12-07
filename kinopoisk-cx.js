@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.14. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.15. No proxy or API key required.
  * CX pages can open in the Android browser. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.14';
+    var VERSION = '0.1.15';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -21,7 +21,7 @@
 
     function cardId(card) {
         card = card || {};
-        var ids = [card.kinopoisk_id, card.kp_id, card.kinopoiskId,
+        var ids = [card.kinopoisk_id, card.kp_id, card.kinopoiskId, card.kpid,
             (card.external_ids || {}).kinopoisk_id];
         if (/^(?:kp|kinopoisk)$/i.test(card.source || '')) ids.push(card.id);
         for (var i = 0; i < ids.length; i++) if (positiveId(ids[i])) return positiveId(ids[i]);
@@ -186,6 +186,44 @@
     }
     function knownId(card) { return positiveId(mappings()[cardKey(card)]) || cardId(card); }
 
+    function lookupQuery(card) {
+        var patterns = [];
+        var imdb = card.imdb_id || (card.external_ids || {}).imdb_id;
+        var tmdb = positiveId(card.tmdb_id) ||
+            ((!card.source || /^(tmdb|cub)$/i.test(card.source)) && positiveId(card.id));
+        if (tmdb) patterns.push('{ ?item wdt:' + (isSeries(card) ? 'P4983' : 'P4947') + ' "' + tmdb + '" }');
+        if (/^tt[0-9]+$/.test(imdb)) patterns.push('{ ?item wdt:P345 "' + imdb + '" }');
+        return patterns.length ? 'SELECT DISTINCT ?kp WHERE { hint:Query hint:optimizer "None" . ' + patterns.join(' UNION ') +
+            ' ?item wdt:P2603 ?kp . } LIMIT 2' : '';
+    }
+
+    var pendingLookup = 0;
+    function resolveId(card, back, done) {
+        var token = ++pendingLookup;
+        var id = knownId(card);
+        if (id) return done(id);
+        var query = lookupQuery(card);
+        if (!query) return askId(card, back, done);
+        var activity = L.Activity.active();
+        function current() { return token === pendingLookup && activity === L.Activity.active(); }
+        notify('Ищу ID Кинопоиска…');
+        $.ajax({
+            url: 'https://query.wikidata.org/sparql',
+            data: { format: 'json', query: query }, dataType: 'json', timeout: 8000
+        }).done(function (data) {
+            if (!current()) return;
+            var rows = data && data.results && data.results.bindings;
+            var match = Array.isArray(rows) && rows.length === 1 && rows[0].kp && positiveId(rows[0].kp.value);
+            if (!match) return askId(card, back, done);
+            var saved = mappings();
+            saved[cardKey(card)] = match;
+            L.Storage.set('kinopoisk_cx_ids', saved);
+            done(match);
+        }).fail(function () {
+            if (current()) askId(card, back, done);
+        });
+    }
+
     function askId(card, back, done) {
         L.Input.edit({ title: 'ID или ссылка Кинопоиска', value: knownId(card), free: true, nosave: true }, function (value) {
             var id = inputId(value);
@@ -202,7 +240,7 @@
         var enabled = L.Controller.enabled();
         var back = previous || (enabled && enabled.name) || 'content';
         var id = suppliedId || knownId(card);
-        if (!id) return askId(card, back, function (value) { menu(card, value, back); });
+        if (!id) return resolveId(card, back, function (value) { menu(card, value, back); });
         L.Select.show({
             title: 'Кинопоиск CX ' + VERSION + ' · ' + id,
             items: [
@@ -389,7 +427,7 @@
             });
             cell(left, 0, 'Журнал', history);
             cell(left, 0, 'Обновить с CX', function () {
-                if (!url) return askId(card, 'content', function (id) {
+                if (!url) return resolveId(card, 'content', function (id) {
                     object.cx_id = id;
                     url = pageUrl(id, isSeries(card));
                     catalogKey = 'cx_catalog_' + id;
@@ -723,7 +761,7 @@
         if (!container && event.body) container = event.body;
         if (card && event.data.episodes) card = Object.assign({}, card, {cx_episodes:event.data.episodes});
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.14"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.15"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () {
             L.Activity.push({component: COMPONENT, title: titleOf(card) + ' · CX', cx_card: card,
                 cx_id: knownId(card), cx_mode: 'sources', url: ''});
@@ -746,10 +784,8 @@
                 root.document.body.appendChild(link);
                 try { link.click(); } finally { link.remove(); }
             }
-            var id = knownId(card);
-            if (id) return open(id);
             var current = L.Controller.enabled();
-            askId(card, current && current.name, open);
+            resolveId(card, current && current.name, open);
         });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(browser, launch);
