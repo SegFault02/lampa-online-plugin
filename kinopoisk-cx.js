@@ -1,10 +1,10 @@
-/* Kinopoisk CX for Lampa, experimental 0.1.3. No proxy or API key required.
+/* Kinopoisk CX for Lampa, experimental 0.1.4. No proxy or API key required.
  * Website playback remains inside Lampa. Native playback only accepts direct
  * HTTP(S) media URLs; it does not execute fetched scripts or decrypt players.
  */
 (function (root) {
     'use strict';
-    var VERSION = '0.1.3';
+    var VERSION = '0.1.4';
     var COMPONENT = 'kinopoisk_cx';
 
     function positiveId(value) {
@@ -186,6 +186,7 @@
         L.Select.show({
             title: 'Кинопоиск CX ' + VERSION + ' · ' + id,
             items: [
+                { title: 'Источники и переводы', subtitle: 'Выбрать без запуска видео', action: 'sources' },
                 { title: 'Плеер сайта внутри Lampa', subtitle: 'Без сервера · управление пультом нужно проверить', action: 'website' },
                 { title: 'Попробовать плеер Lampa', subtitle: 'Экспериментально: только открытый адрес видеопотока', action: 'native' },
                 { title: 'Изменить ID Кинопоиска', action: 'id' }
@@ -206,7 +207,41 @@
         var card = object.cx_card || {}, url = pageUrl(object.cx_id, isSeries(card));
         var html = $('<div class="cx-screen"><div class="cx-toolbar"></div><div class="cx-status"></div><div class="cx-stage"></div></div>');
         var toolbar = html.find('.cx-toolbar'), status = html.find('.cx-status'), stage = html.find('.cx-stage');
-        var buttons = [];
+        var buttons = [], firstSourceMenu = object.cx_mode === 'sources';
+        var catalogKey = 'cx_catalog_' + object.cx_id;
+        var selectionKey = 'cx_choice_' + object.cx_id;
+        var catalog = L.Storage.get(catalogKey, null);
+        if (!catalog || !Array.isArray(catalog.rows) || !catalog.rows.length) {
+            catalog = {note: 'Возможные источники · доступность не проверена', rows: [
+                {name: 'Alloha'}, {name: 'Veoveo'}, {name: 'Turbo'}
+            ]};
+            if (String(object.cx_id) === '4855987') {
+                catalog.note = 'По предыдущему просмотру страницы · доступность не проверена';
+                catalog.rows[0].voice = 'HDrezka Studio'; catalog.rows[0].quality = 'WEB-DL';
+                catalog.rows[1].voice = 'ColdFilm';
+            }
+        }
+        function pickSource() {
+            stopRequests(); removeFrame();
+            var names = [], saved = L.Storage.get(selectionKey, {});
+            catalog.rows.forEach(function (r) { if (names.indexOf(r.name) < 0) names.push(r.name); });
+            statusText(catalog.note);
+            var items = names.map(function (name) { return {title: escaped(name), name: name, selected: saved && saved.name === name}; });
+            items.push({title: 'Обновить список с CX', refresh: true});
+            L.Select.show({title: 'Источники CX', items: items, onBack: function () { restore('content'); },
+                onSelect: function (item) {
+                    restore('content');
+                    if (item.refresh) return nestedPlayer();
+                    var tracks = catalog.rows.filter(function (r) { return r.name === item.name; });
+                    L.Select.show({title: escaped(item.name) + ' · Перевод', items: tracks.map(function (r) {
+                        return {title: escaped(r.voice || 'Перевод не указан'), subtitle: escaped(r.quality || catalog.note),
+                            selected: saved && saved.name === r.name && saved.voice === r.voice && saved.quality === r.quality, row: r};
+                    }), onBack: pickSource, onSelect: function (choice) {
+                        restore('content'); L.Storage.set(selectionKey, choice.row);
+                        statusText('Выбрано: ' + [choice.row.name, choice.row.voice || 'перевод не указан', choice.row.quality].filter(Boolean).join(' · '));
+                    }});
+                }});
+        }
 
         function statusText(text) { status.text(text); }
         function stopRequests() {
@@ -312,12 +347,13 @@
                             statusText('linkpp.ink ответил, но в HTML нет списка источников. Можно открыть страницу CX.');
                             return;
                         }
-                        L.Select.show({title: 'Источники CX', items: choices.map(function (choice) {
-                            return {title: escaped(choice.title), choice: choice};
-                        }), onBack: function () { restore('content'); }, onSelect: function (item) {
-                            restore('content');
-                            embed(item.choice.url || player, item.choice.url ? '' : item.choice.key);
-                        }});
+                        var rows = choices.map(function (choice) {
+                            var parts = choice.title.replace(/^\s*▶\s*/, '').split(/\s*·\s*/);
+                            return {name: choice.key || parts[0], voice: parts[1] || '', quality: parts.slice(2).join(' · ')};
+                        });
+                        catalog = {note: 'Список получен с CX', rows: rows};
+                        L.Storage.set(catalogKey, {note: 'Сохранённый список CX', rows: rows});
+                        pickSource();
                     }, function (reason) { statusText('linkpp.ink: ' + reason); });
                 }
                 else statusText('Вложенный плеер не найден. Откройте «Страница CX».');
@@ -386,7 +422,7 @@
             frame[0].focus();
         });
         button('Повторить', function () { if (frame) embed(frame.attr('src')); else website(); });
-        button('Источники CX', nestedPlayer);
+        button('Источники CX', pickSource);
         button('Тест видео', function () {
             stopRequests(); removeFrame();
             statusText('Тестовый ролик проверяет воспроизведение MP4 через Lampa.');
@@ -396,7 +432,8 @@
         this.create = function () {
             this.activity.loader(false);
             this.activity.toggle();
-            if (object.cx_mode === 'native') nativeMode(); else website();
+            if (object.cx_mode === 'native') nativeMode();
+            else if (object.cx_mode !== 'sources') website();
             return this.render();
         };
         this.start = function () {
@@ -409,6 +446,7 @@
                 back: function () { L.Activity.backward(); }
             });
             restore('content');
+            if (firstSourceMenu) { firstSourceMenu = false; pickSource(); }
         };
         this.render = function () { return html; };
         this.pause = function () { stopRequests(); removeFrame(); };
@@ -422,7 +460,7 @@
         var container = event.object && event.object.activity && event.object.activity.render();
         if (!container && event.body) container = event.body;
         if (!card || !container || !container.find || container.find('.cx-launch').length) return;
-        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.3"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
+        var launch = $('<div class="full-start__button selector cx-launch" data-subtitle="Кинопоиск CX · 0.1.4"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>CX · Смотреть</span></div>');
         launch.on('hover:enter', function () { menu(card); });
         var anchor = container.find('.view--torrent').first();
         if (anchor.length) anchor.after(launch);
